@@ -1,136 +1,141 @@
-import { createContext, useContext, useState, useEffect } from "react";
+import { createContext, useContext, useEffect, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { z } from "zod";
-import { supabase } from "@/integrations/supabase/client";
+import {
+    apiRequest,
+    authenticate,
+    authUserSchema,
+    createdOrderSchema,
+    clearAccessToken,
+    getAccessToken,
+    noContentSchema,
+    orderSchema,
+    orderItemSchema,
+    ordersSchema,
+} from "./api";
 import { initialOrders, nextStatus } from "./data";
-const itemSchema = z.array(z.object({
-    productId: z.number(),
-    name: z.string(),
-    quantity: z.number().int().positive(),
-    price: z.number().nonnegative(),
-    note: z.string(),
-}));
-const statusSchema = z.enum(["Pendiente", "Preparando", "Lista", "Entregada", "Cancelada"]);
+
+const demoOrderSchema = z.object({
+    id: z.number(),
+    items: z.array(orderItemSchema),
+    table: z.string(),
+    waiter: z.string(),
+    status: z.string(),
+    time: z.string(),
+    paid: z.boolean(),
+});
+const demoOrdersSchema = z.array(demoOrderSchema);
 const ERPContext = createContext(null);
+
+async function updatePassword(currentPassword, newPassword) {
+    await apiRequest("/auth/password", noContentSchema, {
+        method: "PATCH",
+        body: JSON.stringify({
+            current_password: currentPassword,
+            new_password: newPassword,
+        }),
+    });
+}
+
 export function ERPProvider({ children }) {
-    const [demoOrders, setDemoOrders] = useState(initialOrders);
+    const [demoOrders, setDemoOrders] = useState(() => demoOrdersSchema.parse(initialOrders));
     const [user, setUser] = useState(null);
     const [authReady, setAuthReady] = useState(false);
+    const [authLoadError, setAuthLoadError] = useState(null);
     const queryClient = useQueryClient();
+
     useEffect(() => {
-        const { data: listener } = supabase.auth.onAuthStateChange((event, session) => {
-            if (event === "SIGNED_IN" || event === "SIGNED_OUT" || event === "USER_UPDATED") {
-                setUser(session?.user ?? null);
-                setAuthReady(true);
-                if (event !== "SIGNED_OUT") {
-                    void queryClient.invalidateQueries();
+        let active = true;
+        const token = getAccessToken();
+        if (token === null) {
+            setAuthReady(true);
+            return () => {
+                active = false;
+            };
+        }
+        async function loadSession() {
+            try {
+                const currentUser = await apiRequest("/auth/me", authUserSchema);
+                if (active) {
+                    setUser(currentUser);
+                }
+            } catch (error) {
+                const sessionError = z.instanceof(Error)
+                    .catch(new Error("No se pudo validar la sesión."))
+                    .parse(error);
+                if (active) {
+                    setUser(null);
+                    setAuthLoadError(sessionError);
+                }
+            } finally {
+                if (active) {
+                    setAuthReady(true);
                 }
             }
-        });
-        void supabase.auth.getUser().then(({ data }) => {
-            setUser(data.user);
-            setAuthReady(true);
-            return null;
-        });
+        }
+        void loadSession();
         return () => {
-            listener.subscription.unsubscribe();
+            active = false;
         };
-    }, [queryClient]);
-    const branchQuery = useQuery({
-        queryKey: ["erp-branch", user?.id],
+    }, []);
+
+    const ordersQuery = useQuery({
+        queryKey: ["erp-orders", user?.id],
         enabled: user !== null,
         queryFn: async () => {
-            const { data, error } = await supabase
-                .from("user_roles")
-                .select("branch_id")
-                .limit(1)
-                .maybeSingle();
-            if (error !== null) {
-                throw error;
-            }
-            return data?.branch_id ?? null;
-        },
-    });
-    const branchId = branchQuery.data ?? null;
-    const ordersQuery = useQuery({
-        queryKey: ["erp-orders", branchId],
-        enabled: user !== null && branchId !== null,
-        queryFn: async () => {
-            if (branchId === null) {
-                return [];
-            }
-            const { data, error } = await supabase
-                .from("orders")
-                .select("id,items,table_label,waiter,status,created_at,paid")
-                .eq("branch_id", branchId)
-                .order("created_at", { ascending: false })
-                .limit(100);
-            if (error !== null) {
-                throw error;
-            }
-            return data.map((row) => ({
+            const rows = await apiRequest("/api/orders", ordersSchema);
+            return rows.map((row) => ({
                 id: row.id,
-                items: itemSchema.parse(row.items),
-                table: row.table_label,
+                items: row.items,
+                table: row.table,
                 waiter: row.waiter,
-                status: statusSchema.parse(row.status),
+                status: row.status,
                 time: new Intl.DateTimeFormat("es-MX", { hour: "2-digit", minute: "2-digit" }).format(new Date(row.created_at)),
                 paid: row.paid,
             }));
         },
+        refetchInterval: 5000,
     });
-    useEffect(() => {
-        if (branchId === null) {
-            return () => { };
-        }
-        let timer;
-        const channel = supabase
-            .channel(`orders-${branchId}-${crypto.randomUUID()}`)
-            .on("postgres_changes", { event: "INSERT", schema: "public", table: "orders", filter: `branch_id=eq.${branchId}` }, () => {
-            clearTimeout(timer);
-            timer = setTimeout(() => {
-                void queryClient.invalidateQueries({ queryKey: ["erp-orders", branchId] });
-            }, 200);
-        })
-            .on("postgres_changes", { event: "UPDATE", schema: "public", table: "orders", filter: `branch_id=eq.${branchId}` }, () => {
-            clearTimeout(timer);
-            timer = setTimeout(() => {
-                void queryClient.invalidateQueries({ queryKey: ["erp-orders", branchId] });
-            }, 200);
-        })
-            .subscribe();
-        return () => {
-            clearTimeout(timer);
-            void supabase.removeChannel(channel);
-        };
-    }, [branchId, queryClient]);
+
     const orders = user === null ? demoOrders : (ordersQuery.data ?? []);
-    async function refresh() {
-        await queryClient.invalidateQueries({ queryKey: ["erp-orders", branchId] });
+
+    async function signUp(email, password, displayName) {
+        const authenticatedUser = await authenticate("/auth/register", {
+            email,
+            password,
+            display_name: displayName,
+        });
+        setUser(authenticatedUser);
+        setAuthLoadError(null);
+        setAuthReady(true);
+        await queryClient.invalidateQueries();
     }
+
+    async function signIn(email, password) {
+        const authenticatedUser = await authenticate("/auth/login", { email, password });
+        setUser(authenticatedUser);
+        setAuthLoadError(null);
+        setAuthReady(true);
+        await queryClient.invalidateQueries();
+    }
+
+    function signOut() {
+        clearAccessToken();
+        setUser(null);
+        queryClient.clear();
+    }
+
     async function addOrder(items, table) {
         if (!authReady) {
             throw new Error("Esperando la sesión");
         }
         if (user !== null) {
-            if (branchId === null) {
-                throw new Error("Sucursal no disponible");
-            }
-            const { data, error } = await supabase
-                .from("orders")
-                .insert({
-                branch_id: branchId,
-                created_by: user.id,
-                table_label: table,
-                items: items.map((item) => ({ ...item })),
-            })
-                .select("id")
-                .single();
-            if (error !== null) {
-                throw error;
-            }
-            await refresh();
-            return data.id;
+            const created = await apiRequest("/api/orders", createdOrderSchema, {
+                method: "POST",
+                body: JSON.stringify({ items, table }),
+            });
+            await queryClient.invalidateQueries({ queryKey: ["erp-orders", user.id] });
+            return created.id;
         }
         const id = Math.max(1048, ...demoOrders.map((order) => order.id)) + 1;
         setDemoOrders((previous) => [
@@ -147,46 +152,73 @@ export function ERPProvider({ children }) {
         ]);
         return id;
     }
+
     async function advanceOrder(id) {
         if (user !== null) {
-            const { error } = await supabase.rpc("change_order_status", { order_number: id });
-            if (error !== null) {
-                throw error;
-            }
-            await refresh();
+            await apiRequest(`/api/orders/${id}/advance`, orderSchema, { method: "POST" });
+            await queryClient.invalidateQueries({ queryKey: ["erp-orders", user.id] });
             return;
         }
-        setDemoOrders((previous) => previous.map((order) => order.id === id ? { ...order, status: nextStatus(order.status) } : order));
+        setDemoOrders((previous) => previous.map((order) => order.id === id
+            ? { ...order, status: z.string().parse(nextStatus(order.status)) }
+            : order));
     }
+
     async function payOrder(id, method) {
         if (user !== null) {
-            const { error } = await supabase.rpc("collect_payment", {
-                order_number: id,
-                payment_method: method,
+            await apiRequest(`/api/orders/${id}/payment`, orderSchema, {
+                method: "POST",
+                body: JSON.stringify({ payment_method: method }),
             });
-            if (error !== null) {
-                throw error;
-            }
-            await refresh();
+            await queryClient.invalidateQueries({ queryKey: ["erp-orders", user.id] });
             return;
         }
         setDemoOrders((previous) => previous.map((order) => (order.id === id ? { ...order, paid: true } : order)));
     }
+
     async function cancelOrder(id) {
         if (user !== null) {
-            const { error } = await supabase.rpc("cancel_order", { order_number: id });
-            if (error !== null) {
-                throw error;
-            }
-            await refresh();
+            await apiRequest(`/api/orders/${id}/cancel`, orderSchema, { method: "POST" });
+            await queryClient.invalidateQueries({ queryKey: ["erp-orders", user.id] });
             return;
         }
         setDemoOrders((previous) => previous.map((order) => (order.id === id ? { ...order, status: "Cancelada" } : order)));
     }
-    return (<ERPContext.Provider value={{ user, orders, addOrder, advanceOrder, payOrder, cancelOrder }}>
-      {children}
-    </ERPContext.Provider>);
+
+    async function updateProfile(displayName) {
+        const updatedUser = await apiRequest("/auth/profile", authUserSchema, {
+            method: "PATCH",
+            body: JSON.stringify({ display_name: displayName }),
+        });
+        setUser(updatedUser);
+    }
+
+    return (
+        <ERPContext.Provider value={{
+            user,
+            orders,
+            authReady,
+            authError: authLoadError ?? (ordersQuery.isError ? ordersQuery.error : null),
+            signUp,
+            signIn,
+            signOut,
+            addOrder,
+            advanceOrder,
+            payOrder,
+            cancelOrder,
+            updateProfile,
+            changePassword: updatePassword,
+        }}>
+            {authLoadError !== null || ordersQuery.isError ? (
+                <div className="fixed bottom-4 right-4 z-50 max-w-md rounded-lg border border-destructive bg-background p-4 text-sm shadow-lg" role="alert">
+                    {authLoadError?.message ?? (ordersQuery.error instanceof Error ? ordersQuery.error.message : "No se pudieron cargar las comandas.")}
+                </div>
+            ) : null}
+            {children}
+        </ERPContext.Provider>
+    );
 }
+
 export function useERP() {
     const store = useContext(ERPContext);
     if (store === null) {

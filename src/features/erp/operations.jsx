@@ -1,6 +1,6 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Link } from "@tanstack/react-router";
-import { Plus, Search, Minus, Trash2, ArrowRight, ChefHat, Clock3, Users, CreditCard, Banknote, Download, Check, Armchair, } from "lucide-react";
+import { Plus, Search, Minus, Trash2, ArrowRight, ChefHat, Clock3, Users, CreditCard, Banknote, Download, Check, Armchair, Pencil, Package, } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, } from "@/components/ui/dialog";
@@ -8,6 +8,14 @@ import { products, orderTotal, money } from "./data";
 import { productImages } from "./images";
 import { useERP } from "./store";
 import { Status } from "./dashboard";
+import {
+    apiRequest,
+    clientSchema,
+    clientsSchema,
+    noContentSchema,
+    productSchema,
+    productsSchema,
+} from "./api";
 export function Heading({ title, subtitle, action, }) {
     return (<div className="flex justify-between items-start gap-4 mb-7">
       <div>
@@ -530,42 +538,296 @@ export function Cash() {
 }
 export function Inventory() {
     const [search, setSearch] = useState("");
+    const [inventory, setInventory] = useState([]);
+    const [loading, setLoading] = useState(true);
+    const [loadError, setLoadError] = useState("");
+    const [saving, setSaving] = useState(false);
+    const [editorOpen, setEditorOpen] = useState(false);
+    const [editingProduct, setEditingProduct] = useState(null);
+    const [productForm, setProductForm] = useState({
+        name: "",
+        category: "",
+        price: "",
+        stock: "0",
+        min_stock: "10",
+        image_index: "0",
+    });
+    const [stockProduct, setStockProduct] = useState(null);
+    const [stockForm, setStockForm] = useState({ quantity_delta: "", note: "" });
+
+    useEffect(() => {
+        const controller = new AbortController();
+        async function loadInventory() {
+            try {
+                const data = await apiRequest("/api/products", productsSchema, { signal: controller.signal });
+            setInventory(data);
+            setLoadError("");
+            }
+            catch (error) {
+            if (!controller.signal.aborted) {
+                setLoadError(error instanceof Error ? error.message : "No se pudo cargar el inventario.");
+            }
+            }
+            finally {
+            if (!controller.signal.aborted) {
+                setLoading(false);
+            }
+            }
+        }
+        void loadInventory();
+        return () => {
+            controller.abort();
+        };
+    }, []);
+
+    function openProductEditor(product = null) {
+        setEditingProduct(product);
+        setProductForm(product === null
+            ? { name: "", category: "", price: "", stock: "0", min_stock: "10", image_index: "0" }
+            : {
+                name: product.name,
+                category: product.category,
+                price: String(product.price),
+                stock: String(product.stock),
+                min_stock: String(product.min_stock),
+                image_index: String(product.image_index),
+            });
+        setEditorOpen(true);
+    }
+
+    async function saveProduct(event) {
+        event.preventDefault();
+        setSaving(true);
+        const payload = {
+            name: productForm.name.trim(),
+            category: productForm.category.trim(),
+            price: productForm.price,
+            min_stock: Number(productForm.min_stock),
+            image_index: Number(productForm.image_index),
+        };
+        try {
+            if (editingProduct === null) {
+                const product = await apiRequest("/api/products", productSchema, {
+                    method: "POST",
+                    body: JSON.stringify({ ...payload, stock: Number(productForm.stock) }),
+                });
+                setInventory((previous) => [...previous, product].toSorted((a, b) => a.name.localeCompare(b.name, "es")));
+                toast.success("Producto registrado.");
+            }
+            else {
+                const product = await apiRequest(`/api/products/${editingProduct.id}`, productSchema, {
+                    method: "PATCH",
+                    body: JSON.stringify(payload),
+                });
+                setInventory((previous) => previous.map((item) => item.id === product.id ? product : item)
+                    .toSorted((a, b) => a.name.localeCompare(b.name, "es")));
+                toast.success("Producto actualizado.");
+            }
+            setEditorOpen(false);
+        }
+        catch (error) {
+            toast.error(error instanceof Error ? error.message : "No se pudo guardar el producto.");
+        }
+        finally {
+            setSaving(false);
+        }
+    }
+
+    async function adjustStock(event) {
+        event.preventDefault();
+        if (stockProduct === null) {
+            return;
+        }
+        setSaving(true);
+        try {
+            const product = await apiRequest(`/api/products/${stockProduct.id}/stock-movements`, productSchema, {
+                method: "POST",
+                body: JSON.stringify({
+                    quantity_delta: Number(stockForm.quantity_delta),
+                    note: stockForm.note.trim(),
+                }),
+            });
+            setInventory((previous) => previous.map((item) => item.id === product.id ? product : item));
+            setStockProduct(null);
+            setStockForm({ quantity_delta: "", note: "" });
+            toast.success("Existencia actualizada.");
+        }
+        catch (error) {
+            toast.error(error instanceof Error ? error.message : "No se pudo ajustar la existencia.");
+        }
+        finally {
+            setSaving(false);
+        }
+    }
+
+    async function deactivateProduct(product) {
+        if (!window.confirm(`¿Desactivar "${product.name}"?`)) {
+            return;
+        }
+        try {
+            await apiRequest(`/api/products/${product.id}`, noContentSchema, { method: "DELETE" });
+            setInventory((previous) => previous.filter((item) => item.id !== product.id));
+            toast.success("Producto desactivado.");
+        }
+        catch (error) {
+            toast.error(error instanceof Error ? error.message : "No se pudo desactivar el producto.");
+        }
+    }
+
+    const visibleProducts = inventory.filter((product) => product.name.toLowerCase().includes(search.toLowerCase())
+        || product.category.toLowerCase().includes(search.toLowerCase()));
     return (<>
-      <Heading title="Inventario" subtitle="Disponibilidad y existencias de tu menú."/>
+      <Heading title="Inventario" subtitle="Disponibilidad y existencias de tu menú." action={<Button onClick={() => {
+            openProductEditor();
+        }}>
+            <Plus />
+            Nuevo producto
+          </Button>}/>
       <input className="form-input max-w-md mb-5" placeholder="Buscar producto..." aria-label="Buscar en inventario" value={search} onChange={(event) => {
             setSearch(event.target.value);
         }}/>
+      {loadError ? (<div className="panel p-5 mb-5 text-sm text-destructive" role="alert">{loadError}</div>) : null}
       <div className="panel overflow-x-auto">
         <table className="data-table">
           <thead>
             <tr>
               <th>Producto</th>
               <th>Categoría</th>
-              <th>Existencia de ejemplo</th>
+              <th>Existencia</th>
               <th>Estado</th>
               <th>Precio</th>
+              <th>Acciones</th>
             </tr>
           </thead>
           <tbody>
-            {products
-            .filter((product) => product.name.toLowerCase().includes(search.toLowerCase()))
-            .map((product) => (<tr key={product.id}>
+            {loading ? (<tr><td colSpan={6} className="text-center text-muted-foreground">Cargando inventario...</td></tr>) : null}
+            {!loading && loadError === "" && visibleProducts.length === 0 ? (<tr><td colSpan={6} className="text-center text-muted-foreground">
+                {search === "" ? "Aún no hay productos. Registra el primero para comenzar." : "No hay productos que coincidan con la búsqueda."}
+              </td></tr>) : null}
+            {!loading && loadError === "" ? visibleProducts.map((product) => (<tr key={product.id}>
                   <td className="flex items-center gap-3">
-                    <img className="product-photo" src={productImages[product.image]} alt={product.name}/>
+                    <img className="product-photo" src={productImages[product.image_index]} alt={product.name}/>
                     {product.name}
                   </td>
                   <td>{product.category}</td>
-                  <td>{product.stock} unidades</td>
+                  <td>{product.stock} unidades <span className="text-muted-foreground text-xs">(mín. {product.min_stock})</span></td>
                   <td>
-                    <span className={`badge badge-${product.stock < 10 ? "warning" : "success"}`}>
-                      {product.stock < 10 ? "Stock bajo" : "Disponible"}
+                    <span className={`badge badge-${product.stock <= product.min_stock ? "warning" : "success"}`}>
+                      {product.stock <= product.min_stock ? "Stock bajo" : "Disponible"}
                     </span>
                   </td>
                   <td>{money(product.price)}</td>
-                </tr>))}
+                  <td>
+                    <div className="flex gap-1">
+                      <Button variant="ghost" size="icon" aria-label={`Ajustar existencia de ${product.name}`} onClick={() => {
+                setStockProduct(product);
+            }}>
+                        <Package size={16}/>
+                      </Button>
+                      <Button variant="ghost" size="icon" aria-label={`Editar ${product.name}`} onClick={() => {
+                openProductEditor(product);
+            }}>
+                        <Pencil size={16}/>
+                      </Button>
+                      <Button variant="ghost" size="icon" aria-label={`Desactivar ${product.name}`} onClick={() => {
+                void deactivateProduct(product);
+            }}>
+                        <Trash2 size={16}/>
+                      </Button>
+                    </div>
+                  </td>
+                </tr>)) : null}
           </tbody>
         </table>
       </div>
+      <Dialog open={editorOpen} onOpenChange={setEditorOpen}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>{editingProduct === null ? "Nuevo producto" : "Editar producto"}</DialogTitle>
+            <DialogDescription>Los cambios se guardan en la base de datos del restaurante.</DialogDescription>
+          </DialogHeader>
+          <form className="space-y-4" onSubmit={(event) => {
+            void saveProduct(event);
+        }}>
+            <label className="block text-xs font-semibold">Nombre
+              <input className="form-input mt-2" required maxLength={120} value={productForm.name} onChange={(event) => {
+                setProductForm((previous) => ({ ...previous, name: event.target.value }));
+            }}/>
+            </label>
+            <label className="block text-xs font-semibold">Categoría
+              <input className="form-input mt-2" required maxLength={80} value={productForm.category} onChange={(event) => {
+                setProductForm((previous) => ({ ...previous, category: event.target.value }));
+            }}/>
+            </label>
+            <div className="grid grid-cols-2 gap-3">
+              <label className="block text-xs font-semibold">Precio (MXN)
+                <input className="form-input mt-2" type="number" min="0" step="0.01" required value={productForm.price} onChange={(event) => {
+                setProductForm((previous) => ({ ...previous, price: event.target.value }));
+            }}/>
+              </label>
+              {editingProduct === null ? (<label className="block text-xs font-semibold">Existencia inicial
+                  <input className="form-input mt-2" type="number" min="0" step="1" required value={productForm.stock} onChange={(event) => {
+                setProductForm((previous) => ({ ...previous, stock: event.target.value }));
+            }}/>
+                </label>) : (<label className="block text-xs font-semibold">Stock mínimo
+                  <input className="form-input mt-2" type="number" min="0" step="1" required value={productForm.min_stock} onChange={(event) => {
+                setProductForm((previous) => ({ ...previous, min_stock: event.target.value }));
+            }}/>
+                </label>)}
+            </div>
+            <label className="block text-xs font-semibold">Imagen
+              <select className="form-input mt-2" value={productForm.image_index} onChange={(event) => {
+                setProductForm((previous) => ({ ...previous, image_index: event.target.value }));
+            }}>
+                <option value="0">Hamburguesa</option>
+                <option value="1">Acompañamiento</option>
+                <option value="2">Bebida</option>
+                <option value="3">Postre</option>
+              </select>
+            </label>
+            <div className="flex justify-end gap-2">
+              <Button type="button" variant="outline" onClick={() => {
+                setEditorOpen(false);
+            }}>Cancelar</Button>
+              <Button type="submit" disabled={saving}>{saving ? "Guardando..." : "Guardar producto"}</Button>
+            </div>
+          </form>
+        </DialogContent>
+      </Dialog>
+      <Dialog open={stockProduct !== null} onOpenChange={(open) => {
+            if (!open) {
+                setStockProduct(null);
+            }
+        }}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Ajustar existencia</DialogTitle>
+            <DialogDescription>{stockProduct?.name} · existencia actual: {stockProduct?.stock ?? 0}</DialogDescription>
+          </DialogHeader>
+          <form className="space-y-4" onSubmit={(event) => {
+            void adjustStock(event);
+        }}>
+            <label className="block text-xs font-semibold">Unidades a sumar o restar
+              <input className="form-input mt-2" type="number" step="1" required value={stockForm.quantity_delta} onChange={(event) => {
+                setStockForm((previous) => ({ ...previous, quantity_delta: event.target.value }));
+            }} placeholder="Ej. 10 o -2"/>
+            </label>
+            <label className="block text-xs font-semibold">Motivo
+              <input className="form-input mt-2" required maxLength={250} value={stockForm.note} onChange={(event) => {
+                setStockForm((previous) => ({ ...previous, note: event.target.value }));
+            }} placeholder="Compra, merma, corrección..."/>
+            </label>
+            <div className="flex justify-end gap-2">
+              <Button type="button" variant="outline" onClick={() => {
+                setStockProduct(null);
+            }}>Cancelar</Button>
+              <Button type="submit" disabled={saving || Number(stockForm.quantity_delta) === 0}>
+                {saving ? "Guardando..." : "Aplicar ajuste"}
+              </Button>
+            </div>
+          </form>
+        </DialogContent>
+      </Dialog>
     </>);
 }
 export function DigitalMenu() {
@@ -645,17 +907,195 @@ export function Reports() {
 }
 export function Customers() {
     const [search, setSearch] = useState("");
+    const [customers, setCustomers] = useState([]);
+    const [loading, setLoading] = useState(true);
+    const [loadError, setLoadError] = useState("");
+    const [saving, setSaving] = useState(false);
+    const [editorOpen, setEditorOpen] = useState(false);
+    const [editingCustomer, setEditingCustomer] = useState(null);
+    const [customerForm, setCustomerForm] = useState({ full_name: "", email: "", phone: "", notes: "" });
+
+    useEffect(() => {
+        const controller = new AbortController();
+        async function loadCustomers() {
+            try {
+                const data = await apiRequest("/api/clients", clientsSchema, { signal: controller.signal });
+            setCustomers(data);
+            setLoadError("");
+            }
+            catch (error) {
+            if (!controller.signal.aborted) {
+                setLoadError(error instanceof Error ? error.message : "No se pudieron cargar los clientes.");
+            }
+            }
+            finally {
+            if (!controller.signal.aborted) {
+                setLoading(false);
+            }
+            }
+        }
+        void loadCustomers();
+        return () => {
+            controller.abort();
+        };
+    }, []);
+
+    function openCustomerEditor(customer = null) {
+        setEditingCustomer(customer);
+        setCustomerForm(customer === null
+            ? { full_name: "", email: "", phone: "", notes: "" }
+            : {
+                full_name: customer.full_name,
+                email: customer.email ?? "",
+                phone: customer.phone ?? "",
+                notes: customer.notes ?? "",
+            });
+        setEditorOpen(true);
+    }
+
+    async function saveCustomer(event) {
+        event.preventDefault();
+        setSaving(true);
+        const payload = {
+            full_name: customerForm.full_name.trim(),
+            email: customerForm.email.trim() || null,
+            phone: customerForm.phone.trim() || null,
+            notes: customerForm.notes.trim() || null,
+        };
+        try {
+            if (editingCustomer === null) {
+                const customer = await apiRequest("/api/clients", clientSchema, {
+                    method: "POST",
+                    body: JSON.stringify(payload),
+                });
+                setCustomers((previous) => [...previous, customer].toSorted((a, b) => a.full_name.localeCompare(b.full_name, "es")));
+                toast.success("Cliente registrado.");
+            }
+            else {
+                const customer = await apiRequest(`/api/clients/${editingCustomer.id}`, clientSchema, {
+                    method: "PATCH",
+                    body: JSON.stringify(payload),
+                });
+                setCustomers((previous) => previous.map((item) => item.id === customer.id ? customer : item)
+                    .toSorted((a, b) => a.full_name.localeCompare(b.full_name, "es")));
+                toast.success("Cliente actualizado.");
+            }
+            setEditorOpen(false);
+        }
+        catch (error) {
+            toast.error(error instanceof Error ? error.message : "No se pudo guardar el cliente.");
+        }
+        finally {
+            setSaving(false);
+        }
+    }
+
+    async function deleteCustomer(customer) {
+        if (!window.confirm(`¿Eliminar a ${customer.full_name}?`)) {
+            return;
+        }
+        try {
+            await apiRequest(`/api/clients/${customer.id}`, noContentSchema, { method: "DELETE" });
+            setCustomers((previous) => previous.filter((item) => item.id !== customer.id));
+            toast.success("Cliente eliminado.");
+        }
+        catch (error) {
+            toast.error(error instanceof Error ? error.message : "No se pudo eliminar el cliente.");
+        }
+    }
+
+    const visibleCustomers = customers.filter((customer) => [
+        customer.full_name,
+        customer.email ?? "",
+        customer.phone ?? "",
+    ].some((value) => value.toLowerCase().includes(search.toLowerCase())));
     return (<>
-      <Heading title="Clientes" subtitle="Buenas relaciones que vuelven a tu mesa."/>
+      <Heading title="Clientes" subtitle="Buenas relaciones que vuelven a tu mesa." action={<Button onClick={() => {
+            openCustomerEditor();
+        }}>
+            <Plus />
+            Nuevo cliente
+          </Button>}/>
       <input className="form-input max-w-md mb-6" placeholder="Buscar cliente..." aria-label="Buscar cliente" value={search} onChange={(event) => {
             setSearch(event.target.value);
         }}/>
-      <div className="panel p-12 text-center">
-        <Users size={36} className="mx-auto text-muted-foreground mb-4"/>
-        <h2 className="font-semibold">Sin clientes registrados</h2>
-        <p className="text-muted-foreground text-sm mt-2">
-          El registro de clientes y las recompensas están pendientes de implementación.
-        </p>
+      {loadError ? (<div className="panel p-5 mb-5 text-sm text-destructive" role="alert">{loadError}</div>) : null}
+      <div className="panel overflow-x-auto">
+        <table className="data-table">
+          <thead>
+            <tr>
+              <th>Cliente</th>
+              <th>Correo</th>
+              <th>Teléfono</th>
+              <th>Notas</th>
+              <th>Acciones</th>
+            </tr>
+          </thead>
+          <tbody>
+            {loading ? (<tr><td colSpan={5} className="text-center text-muted-foreground">Cargando clientes...</td></tr>) : null}
+            {!loading && loadError === "" && visibleCustomers.length === 0 ? (<tr><td colSpan={5} className="text-center text-muted-foreground">
+                {search === "" ? "Aún no hay clientes registrados. Agrega el primero para comenzar." : "No hay clientes que coincidan con la búsqueda."}
+              </td></tr>) : null}
+            {!loading && loadError === "" ? visibleCustomers.map((customer) => (<tr key={customer.id}>
+                  <td className="font-medium">{customer.full_name}</td>
+                  <td>{customer.email ?? "—"}</td>
+                  <td>{customer.phone ?? "—"}</td>
+                  <td className="max-w-64 truncate">{customer.notes ?? "—"}</td>
+                  <td>
+                    <div className="flex gap-1">
+                      <Button variant="ghost" size="icon" aria-label={`Editar ${customer.full_name}`} onClick={() => {
+                openCustomerEditor(customer);
+            }}>
+                        <Pencil size={16}/>
+                      </Button>
+                      <Button variant="ghost" size="icon" aria-label={`Eliminar ${customer.full_name}`} onClick={() => {
+                void deleteCustomer(customer);
+            }}>
+                        <Trash2 size={16}/>
+                      </Button>
+                    </div>
+                  </td>
+                </tr>)) : null}
+          </tbody>
+        </table>
       </div>
+      <Dialog open={editorOpen} onOpenChange={setEditorOpen}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>{editingCustomer === null ? "Nuevo cliente" : "Editar cliente"}</DialogTitle>
+            <DialogDescription>Los datos se guardan de forma privada para tu restaurante.</DialogDescription>
+          </DialogHeader>
+          <form className="space-y-4" onSubmit={(event) => {
+            void saveCustomer(event);
+        }}>
+            <label className="block text-xs font-semibold">Nombre completo
+              <input className="form-input mt-2" required maxLength={160} value={customerForm.full_name} onChange={(event) => {
+                setCustomerForm((previous) => ({ ...previous, full_name: event.target.value }));
+            }}/>
+            </label>
+            <label className="block text-xs font-semibold">Correo electrónico
+              <input className="form-input mt-2" type="email" maxLength={254} value={customerForm.email} onChange={(event) => {
+                setCustomerForm((previous) => ({ ...previous, email: event.target.value }));
+            }}/>
+            </label>
+            <label className="block text-xs font-semibold">Teléfono
+              <input className="form-input mt-2" type="tel" minLength={5} maxLength={32} value={customerForm.phone} onChange={(event) => {
+                setCustomerForm((previous) => ({ ...previous, phone: event.target.value }));
+            }}/>
+            </label>
+            <label className="block text-xs font-semibold">Notas
+              <textarea className="form-input mt-2 min-h-24" maxLength={4000} value={customerForm.notes} onChange={(event) => {
+                setCustomerForm((previous) => ({ ...previous, notes: event.target.value }));
+            }}/>
+            </label>
+            <div className="flex justify-end gap-2">
+              <Button type="button" variant="outline" onClick={() => {
+                setEditorOpen(false);
+            }}>Cancelar</Button>
+              <Button type="submit" disabled={saving}>{saving ? "Guardando..." : "Guardar cliente"}</Button>
+            </div>
+          </form>
+        </DialogContent>
+      </Dialog>
     </>);
 }

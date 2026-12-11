@@ -28,4 +28,9 @@ npm run dev
 
 `npm run build` creates the static SPA in `dist/`. See
 [docs/deployment-amplify.md](docs/deployment-amplify.md) for S3/CloudFront or
-Amplify deployment and Supabase configuration.
+Amplify deployment and PostgreSQL API configuration.
+
+## Backend
+
+FastAPI and PostgreSQL for authentication, orders, payments, inventory and
+clients are documented in [backend/README.md](backend/README.md).

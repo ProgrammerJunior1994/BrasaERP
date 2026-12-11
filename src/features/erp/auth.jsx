@@ -3,7 +3,7 @@ import { Link } from "@tanstack/react-router";
 import { Flame, ArrowLeft, Eye, EyeOff, LogOut, Save } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
-import { supabase } from "@/integrations/supabase/client";
+import { apiRequest, messageResponseSchema, noContentSchema } from "./api";
 import { useERP } from "./store";
 import { Heading } from "./operations";
 export function Auth() {
@@ -14,41 +14,28 @@ export function Auth() {
     const [show, setShow] = useState(false);
     const [message, setMessage] = useState("");
     const [busy, setBusy] = useState(false);
-    const { user } = useERP();
+    const { user, signUp, signIn } = useERP();
     async function submit() {
         setBusy(true);
         setMessage("");
         try {
             if (mode === "forgot") {
-                const { error } = await supabase.auth.resetPasswordForEmail(email, {
-                    redirectTo: `${window.location.origin}/reset-password`,
+                await apiRequest("/auth/password-reset/request", messageResponseSchema, {
+                    method: "POST",
+                    body: JSON.stringify({ email }),
                 });
-                if (error !== null) {
-                    throw error;
-                }
                 setMessage("Revisa tu correo para restablecer tu contraseña.");
             }
             else if (mode === "signup") {
-                const { error } = await supabase.auth.signUp({
-                    email,
-                    password,
-                    options: { emailRedirectTo: window.location.origin, data: { display_name: name } },
-                });
-                if (error !== null) {
-                    throw error;
-                }
-                setMessage("Revisa tu correo y confirma tu cuenta antes de iniciar sesión.");
+                await signUp(email, password, name);
+                setMessage("Cuenta creada. Ya puedes abrir tu restaurante.");
             }
             else {
-                const { error } = await supabase.auth.signInWithPassword({ email, password });
-                if (error !== null) {
-                    throw error;
-                }
+                await signIn(email, password);
                 setMessage("Sesión iniciada. Ya puedes abrir tu restaurante.");
             }
-        }
-        catch {
-            setMessage("No se pudo completar la solicitud. Revisa tus datos e inténtalo de nuevo.");
+        } catch (error) {
+            setMessage(error instanceof Error ? error.message : "No se pudo completar la solicitud.");
         }
         finally {
             setBusy(false);
@@ -142,22 +129,29 @@ export function Auth() {
     </div>);
 }
 export function ResetPassword() {
-    const [recovery, setRecovery] = useState(false);
+    const [token, setToken] = useState("");
     const [password, setPassword] = useState("");
     const [message, setMessage] = useState("");
     useEffect(() => {
-        setRecovery(window.location.hash.includes("type=recovery"));
+        setToken(new URLSearchParams(window.location.search).get("token") ?? "");
     }, []);
     async function reset() {
-        const { error } = await supabase.auth.updateUser({ password });
-        setMessage(error === null
-            ? "Contraseña actualizada."
-            : "No se pudo actualizar. Solicita un nuevo enlace.");
+        try {
+            await apiRequest("/auth/password-reset/confirm", noContentSchema, {
+                method: "POST",
+                body: JSON.stringify({ token, new_password: password }),
+            });
+            setMessage("Contraseña actualizada.");
+        } catch (error) {
+            setMessage(error instanceof Error ? error.message : "No se pudo actualizar la contraseña.");
+        }
     }
     return (<div className="min-h-screen flex items-center justify-center p-5">
       <section className="panel p-8 max-w-md w-full">
         <h1 className="text-xl font-bold mb-4">Restablecer contraseña</h1>
-        {recovery ? (<form onSubmit={(event) => {
+        {token === "" ? (<p className="text-muted-foreground mb-4">
+            Abre el enlace de recuperación que recibiste por correo.
+          </p>) : (<form onSubmit={(event) => {
                 event.preventDefault();
                 void reset();
             }}>
@@ -168,9 +162,7 @@ export function ResetPassword() {
             }}/>
             </label>
             <Button className="w-full">Guardar contraseña</Button>
-          </form>) : (<p className="text-muted-foreground mb-4">
-            Abre el enlace de recuperación que recibiste por correo.
-          </p>)}
+          </form>)}
         {message === "" ? null : (<p role="status" className="mt-4">
             {message}
           </p>)}
@@ -181,7 +173,7 @@ export function ResetPassword() {
     </div>);
 }
 export function Settings() {
-    const { user } = useERP();
+    const { user, signOut, updateProfile, changePassword: updatePassword } = useERP();
     const [name, setName] = useState("");
     const [current, setCurrent] = useState("");
     const [password, setPassword] = useState("");
@@ -189,36 +181,25 @@ export function Settings() {
         if (user === null) {
             return;
         }
-        void supabase
-            .from("profiles")
-            .select("display_name")
-            .eq("id", user.id)
-            .single()
-            .then(({ data }) => {
-            if (data !== null) {
-                setName(data.display_name);
-            }
-            return null;
-        });
+        setName(user.display_name);
     }, [user]);
     async function save() {
         if (user === null) {
             return;
         }
-        const { error } = await supabase
-            .from("profiles")
-            .update({ display_name: name })
-            .eq("id", user.id);
-        if (error !== null) {
-            toast.error("No se pudo guardar el perfil");
+        try {
+            await updateProfile(name);
+        } catch (error) {
+            toast.error(error instanceof Error ? error.message : "No se pudo guardar el perfil");
             return;
         }
         toast.success("Perfil guardado");
     }
     async function changePassword() {
-        const { error } = await supabase.auth.updateUser({ password, current_password: current });
-        if (error !== null) {
-            toast.error("No se pudo actualizar la contraseña");
+        try {
+            await updatePassword(current, password);
+        } catch (error) {
+            toast.error(error instanceof Error ? error.message : "No se pudo actualizar la contraseña");
             return;
         }
         setCurrent("");
@@ -255,7 +236,7 @@ export function Settings() {
               Guardar perfil
             </Button>
             <Button variant="outline" className="ml-3" onClick={() => {
-                void supabase.auth.signOut();
+                signOut();
             }}>
               <LogOut />
               Salir

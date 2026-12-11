@@ -2,44 +2,44 @@
 
 El frontend es una SPA de React/Vite con rutas del lado del cliente. El build
 produce archivos estáticos en `dist/`, que pueden servirse desde S3/CloudFront o
-AWS Amplify Hosting.
+AWS Amplify Hosting. FastAPI y PostgreSQL se despliegan por separado.
 
 ## Generar y subir el sitio
 
-1. Define las variables públicas de Supabase descritas abajo.
-2. Ejecuta `npm ci` y `npm run build`.
-3. Sube el contenido de `dist/` a un bucket S3 configurado para hosting estático.
-4. Configura CloudFront o el hosting para que las rutas desconocidas respondan
-   con `/index.html` y código HTTP 200; esto permite que TanStack Router resuelva
-   rutas como `/caja` en el navegador.
-
-Para Amplify, conecta el repositorio y usa [amplify.yml](../amplify.yml). El
-build publica `dist/` y aplica una regla de fallback para las rutas de la SPA.
+1. Despliega el backend FastAPI y prepara la base PostgreSQL como se describe
+   en [backend/README.md](../backend/README.md).
+2. Define `VITE_API_URL` con la URL HTTPS pública del backend antes de compilar.
+3. Ejecuta `npm ci` y `npm run build`.
+4. Sube el contenido de `dist/` a S3 o conecta el repositorio a Amplify usando
+   [amplify.yml](../amplify.yml).
+5. Configura el hosting para que las rutas desconocidas respondan con
+   `/index.html` y código HTTP 200.
 
 ## Variables de entorno
 
-Las variables se incorporan al bundle del navegador durante el build:
+| Variable | Dónde | Uso |
+| --- | --- | --- |
+| `VITE_API_URL` | Build del frontend | URL pública HTTPS de FastAPI |
+| `DATABASE_URL` | Backend solamente | Conexión privada a PostgreSQL |
+| `JWT_SECRET_KEY` | Backend solamente | Firma de sesiones |
+| `FRONTEND_ORIGINS` | Backend solamente | Lista de orígenes permitidos por CORS |
 
-| Variable | Uso |
-| --- | --- |
-| `VITE_SUPABASE_URL` | URL del proyecto; incluida en el cliente web |
-| `VITE_SUPABASE_PUBLISHABLE_KEY` | Clave publicable; incluida en el cliente web |
-
-Las variables `VITE_*` se incorporan durante el build y son visibles en el
-navegador. Solo deben contener valores públicos, nunca claves secretas.
-No incluyas claves secretas en el frontend. La SPA no ejecuta código de servidor.
+Las variables `VITE_*` se incorporan al bundle y son visibles en el navegador.
+No incluyas contraseñas de base de datos, claves JWT ni credenciales SMTP en
+variables del frontend.
 
 ## Base de datos
 
-El despliegue web no crea ni migra la base de datos de Supabase. Aplica las
-migraciones SQL del directorio `drizzle/migrations` a tu proyecto Supabase
-(por ejemplo, desde el SQL Editor) y revisa las políticas de acceso antes de
-publicar.
+Inicializa una base nueva con los scripts `backend/sql/create_database.sql` y
+`backend/sql/schema.sql`. Los scripts crean el esquema, pero no importan datos
+que existieran previamente en otro servicio. No expongas PostgreSQL al público;
+solo la API debe conectarse a la base.
 
 ## Validación local
 
-```sh
+```powershell
 npm ci
+$env:VITE_API_URL = "http://127.0.0.1:8000"
 npm run build
 ```
 

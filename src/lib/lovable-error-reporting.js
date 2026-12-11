@@ -21,8 +21,8 @@ export function reportLovableError(error, context = {}) {
     });
 }
 const MAX_SERIALIZED_LENGTH = 2000;
-// Loaders and server fns throw raw Responses and plain objects (a Supabase
-// `{ message, code, details }`), which String() reduces to "[object ...]".
+// Loaders and server functions can throw structured errors that String()
+// reduces to "[object ...]".
 function describeThrown(error) {
     if (error instanceof Response) {
         return `Response ${error.status}${error.url ? ` at ${error.url}` : ""}`;

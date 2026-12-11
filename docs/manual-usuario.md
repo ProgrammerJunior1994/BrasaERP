@@ -1,7 +1,7 @@
 # Brasa ERP — manual de uso
 
 ## Empezar
-La primera pantalla muestra una operación de ejemplo. Las ventas sin sesión se conservan únicamente mientras permanece abierta la aplicación. Para guardar comandas y pagos, abre Acceso al equipo, crea una cuenta con tu nombre, correo y contraseña de al menos ocho caracteres, confirma el correo e inicia sesión. Cada cuenta nueva abre su propio restaurante; no comparte datos de otros usuarios.
+La primera pantalla muestra una operación de ejemplo. Las ventas sin sesión se conservan únicamente mientras permanece abierta la aplicación. Para guardar comandas y pagos, abre Acceso al equipo y crea una cuenta con tu nombre, correo y contraseña de al menos ocho caracteres; la sesión se inicia automáticamente. Cada cuenta nueva abre su propio restaurante y no comparte datos de otros usuarios.
 
 ## Crear una comanda
 1. Pulsa Nueva venta.
@@ -19,8 +19,19 @@ Abre Caja, elige una cuenta pendiente y pulsa Cobrar. Selecciona efectivo, tarje
 ## Perfil y seguridad
 Configuración permite cambiar el nombre y la contraseña y cerrar sesión. Para cambiar contraseña durante una sesión necesitas la actual. Si la olvidaste, solicita el enlace en Acceso; abre el correo para establecer la nueva.
 
+## Inventario y clientes
+Inventario permite crear, editar y desactivar productos, definir el stock mínimo
+y registrar ajustes positivos o negativos con motivo. Los ajustes no pueden
+dejar existencias negativas y quedan en el historial. Clientes permite crear,
+buscar, editar y eliminar registros con nombre, correo, teléfono y notas.
+Ambos módulos guardan datos en PostgreSQL y requieren iniciar sesión.
+
+El backend y los scripts de creación de base de datos están en
+[backend/README.md](../backend/README.md). El resto de módulos sigue siendo una
+demostración y no guarda sus datos en este backend.
+
 ## Comedor, menú y reportes
-Comedor permite explorar mesas y reservar de forma temporal en la demostración. Menú e Inventario muestran un catálogo de ejemplo. Reportes exporta a CSV las últimas comandas disponibles (máximo 100 con sesión). Clientes no tiene registros ni programa de recompensas aún.
+Comedor permite explorar mesas y reservar de forma temporal en la demostración. Menú muestra un catálogo de ejemplo. Reportes exporta a CSV las últimas comandas disponibles (máximo 100 con sesión).
 
 ## Límites
 No usar esta versión como sistema fiscal, terminal bancaria o contabilidad de producción. Los detalles pendientes están en la documentación técnica y en la pantalla Configuración.
